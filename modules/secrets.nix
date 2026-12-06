@@ -15,7 +15,8 @@ let
       umask 077
       d=/run/hermes-secrets
       install -d -m 0750 -o root -g hermes "$d"
-      export BWS_ACCESS_TOKEN="$(cat /var/lib/secrets/bws-token)"
+      BWS_ACCESS_TOKEN="$(cat /var/lib/secrets/bws-token)"
+      export BWS_ACCESS_TOKEN
 
       tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
       bws secret list -o json > "$tmp/s.json"
