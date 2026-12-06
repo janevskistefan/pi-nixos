@@ -1,0 +1,91 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy this commit to the Pi"
+        type: boolean
+        default: false
+      dry_run:
+        type: boolean
+        default: true
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: make scan
+      - run: nix run nixpkgs#deadnix -- --fail .
+      - run: nix flake check --no-build
+      # The real gate: this compiles the system, not just its options.
+      - run: nix build .#nixosConfigurations.pi.config.system.build.toplevel --no-link
+
+  image:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - run: |
+          out=$(nix build .#image --print-out-paths --no-link)
+          echo "OUT=$out" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pi-image-${{ github.sha }}
+          path: ${{ env.OUT }}/sd-image/*.img.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" "$OUT"/sd-image/*.img.zst --clobber
+
+  deploy:
+    # Manual only: a merged PR must never restart the agent by itself.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
+    runs-on: ubuntu-24.04-arm
+    environment: pi
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: tailscale/github-action@v2
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - run: |
+          flag=""; [ "${{ inputs.dry_run }}" = "true" ] && flag="--dry-activate"
+          nixos-rebuild switch --flake .#pi --target-host admin@pi --use-remote-sudo $flag
+      - name: verify, roll back on failure
+        if: inputs.dry_run == false
+        run: |
+          for i in $(seq 1 12); do
+            ssh -o BatchMode=yes admin@pi 'systemctl is-active --quiet hermes-agent' && exit 0
+            sleep 10
+          done
+          echo "::error::hermes-agent did not come back; rolling back"
+          nixos-rebuild switch --rollback --target-host admin@pi --use-remote-sudo
+          exit 1

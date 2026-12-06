@@ -1,0 +1,17 @@
+result
+result-*
+*.img
+*.img.zst
+.direnv/
+deploy-keys/
+
+# never commit these — secrets live in Bitwarden Secrets Manager
+.env
+.env.*
+*.key
+*.pem
+*.age
+*.kdbx
+secrets/
+secrets.nix.local
+rclone.conf
