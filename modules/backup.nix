@@ -7,7 +7,7 @@
     passwordFile = "/run/hermes-secrets/restic-password";
     rcloneConfigFile = "/run/hermes-secrets/rclone.conf";
     rcloneOptions = {
-      transfers = 2;
+      transfers = "2";
       "drive-chunk-size" = "8M";
     };
     initialize = true;
